@@ -19,8 +19,26 @@ const errorMiddleware = require("./src/middleware/error.middleware");
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Basic security and middleware
-app.use(helmet({ crossOriginResourcePolicy: false }));
+// Security hardening
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      imgSrc: ["'self'", "data:"],
+      connectSrc: ["'self'", "https://*.google.com", "https://*.groq.cloud", "https://*.openai.com", "wss://*.gemini.dev"],
+      fontSrc: ["'self'", "data:"],
+      mediaSrc: ["'self'", "data:"],
+      objectSrc: ["'none'"],
+      scriptSrc: ["'self'", "'unsafe-inline'", "https://*.google.com", "https://*.groq.cloud", "https://*.openai.com", "https://*.openai.com", "https://*.openai.com"],
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://fonts.gstatic.com", "https://unpkg.com"]
+    }
+  },
+  crossOriginResourcePolicy: false,
+  crossOriginEmbedderPolicy: "require-corp",
+  crossOriginOpenerPolicy: "same-origin",
+  frameAncestors: ["'self'"]
+}));
+
 app.use(
   cors({
     origin: process.env.CLIENT_ORIGIN ? process.env.CLIENT_ORIGIN.split(",") : true,
@@ -38,6 +56,7 @@ app.use(
     max: 400,
     standardHeaders: true,
     legacyHeaders: false,
+    skipSuccessfulRequests: false,
   })
 );
 

@@ -1,6 +1,8 @@
 const Conversation = require("../models/Conversation");
 const Memory = require("../models/Memory");
 const Setting = require("../models/Setting");
+const { isDbReady } = require("../config/db");
+const memoryConversations = require("../utils/memoryConversations");
 const {
   listModels,
   generateAiReply,
@@ -10,8 +12,17 @@ const {
 const { retrieveContext, formatContext } = require("../services/rag.service");
 const { getUniversitySnapshot } = require("../services/university.service");
 
-function publicConversation(conversation, includeMessages = true) {
-  return {
+function addMessage(conversation, message) {
+  // A mongoose document has a `$__` internal property; a plain in-memory
+  // conversation does not. Use that to decide how to add a message.
+  if (conversation.$__) {
+    conversation.messages.push(message);
+  } else {
+    conversation.messages.push(memoryConversations.makeMessage(message));
+  }
+}
+
+function publicConversation(conversation, includeMessages = true) {  return {
     id: conversation._id.toString(),
     title: conversation.title,
     model: conversation.modelId,
@@ -94,6 +105,14 @@ function buildSystemPrompt(personality = {}, extras = {}) {
 }
 
 async function buildContext(user, content, personality) {
+  // Without a database, skip RAG/memory queries (they would buffer and time out).
+  if (!isDbReady()) {
+    return {
+      systemPrompt: buildSystemPrompt(personality, {}),
+      sources: [],
+    };
+  }
+
   const [university, retrieved, memories] = await Promise.all([
     getUniversitySnapshot(user),
     retrieveContext({ userId: user.id, query: content }),
@@ -125,6 +144,19 @@ async function buildContext(user, content, personality) {
 
 async function findOrCreateConversation(req, model) {
   const { conversationId } = req.body || {};
+
+  if (!isDbReady()) {
+    if (conversationId) {
+      const existing = memoryConversations.findOne(req.user.id, conversationId);
+      if (existing) return existing;
+    }
+    return memoryConversations.makeConversation({
+      userId: req.user.id,
+      title: "New chat",
+      modelId: model || DEFAULT_GROQ_MODEL,
+    });
+  }
+
   if (conversationId) {
     const existing = await Conversation.findOne({ _id: conversationId, userId: req.user.id });
     if (existing) return existing;
@@ -138,6 +170,13 @@ async function findOrCreateConversation(req, model) {
 
 async function listConversations(req, res, next) {
   try {
+    if (!isDbReady()) {
+      return res.json(
+        memoryConversations.list(req.user.id).map((conversation) =>
+          publicConversation(conversation, false)
+        )
+      );
+    }
     const conversations = await Conversation.find({ userId: req.user.id }).sort({
       updatedAt: -1,
     });
@@ -149,6 +188,11 @@ async function listConversations(req, res, next) {
 
 async function getConversation(req, res, next) {
   try {
+    if (!isDbReady()) {
+      const conversation = memoryConversations.findOne(req.user.id, req.params.id);
+      if (!conversation) return res.status(404).json({ message: "Conversation not found." });
+      return res.json(publicConversation(conversation));
+    }
     const conversation = await Conversation.findOne({
       _id: req.params.id,
       userId: req.user.id,
@@ -170,6 +214,14 @@ async function createOrSend(req, res, next) {
     const { content, model, personality } = req.body || {};
 
     if (!content) {
+      if (!isDbReady()) {
+        const conversation = memoryConversations.makeConversation({
+          userId: req.user.id,
+          title: req.body.title || "New chat",
+          modelId: model || DEFAULT_GROQ_MODEL,
+        });
+        return res.status(201).json(publicConversation(conversation));
+      }
       const conversation = await Conversation.create({
         userId: req.user.id,
         title: req.body.title || "New chat",
@@ -195,8 +247,8 @@ async function createOrSend(req, res, next) {
       temperature: personality?.creativity ?? 0.6,
     });
 
-    conversation.messages.push({ role: "user", content, model: model || conversation.modelId });
-    conversation.messages.push({
+    addMessage(conversation, { role: "user", content, model: model || conversation.modelId });
+    addMessage(conversation, {
       role: "assistant",
       content: replyText,
       model: model || conversation.modelId,
@@ -272,8 +324,8 @@ async function streamMessage(req, res, next) {
       return;
     }
 
-    conversation.messages.push({ role: "user", content, model: model || conversation.modelId });
-    conversation.messages.push({
+    addMessage(conversation, { role: "user", content, model: model || conversation.modelId });
+    addMessage(conversation, {
       role: "assistant",
       content: full,
       model: model || conversation.modelId,
@@ -301,6 +353,13 @@ async function renameConversation(req, res, next) {
     if (!title || !String(title).trim()) {
       return res.status(400).json({ message: "A title is required." });
     }
+    if (!isDbReady()) {
+      const conversation = memoryConversations.findOne(req.user.id, req.params.id);
+      if (!conversation) return res.status(404).json({ message: "Conversation not found." });
+      conversation.title = String(title).trim().slice(0, 120);
+      await conversation.save();
+      return res.json(publicConversation(conversation, false));
+    }
     const conversation = await Conversation.findOneAndUpdate(
       { _id: req.params.id, userId: req.user.id },
       { title: String(title).trim().slice(0, 120) },
@@ -315,6 +374,11 @@ async function renameConversation(req, res, next) {
 
 async function deleteConversation(req, res, next) {
   try {
+    if (!isDbReady()) {
+      const conversation = memoryConversations.remove(req.user.id, req.params.id);
+      if (!conversation) return res.status(404).json({ message: "Conversation not found." });
+      return res.json({ ok: true });
+    }
     const conversation = await Conversation.findOneAndDelete({
       _id: req.params.id,
       userId: req.user.id,
@@ -326,9 +390,61 @@ async function deleteConversation(req, res, next) {
   }
 }
 
+async function regenerateInMemory(req, res, conversation, model, messageId) {
+  if (messageId) {
+    conversation.messages = conversation.messages.filter(
+      (message) => message._id.toString() !== messageId
+    );
+  }
+
+  const lastUser = [...conversation.messages].reverse().find((m) => m.role === "user");
+  if (!lastUser) return res.status(400).json({ message: "No user message to regenerate." });
+
+  const history = conversation.messages
+    .filter((m) => m._id.toString() !== lastUser._id.toString())
+    .map((m) => ({ role: m.role, content: m.content }));
+
+  const { systemPrompt, sources } = await buildContext(
+    req.user,
+    lastUser.content,
+    req.body.personality
+  );
+
+  const replyText = await generateAiReply({
+    messages: [...history, { role: "user", content: lastUser.content }],
+    modelId: model || conversation.modelId,
+    systemPrompt,
+  });
+
+  addMessage(conversation, {
+    role: "assistant",
+    content: replyText,
+    model: model || conversation.modelId,
+    sources,
+  });
+  await conversation.save();
+
+  const saved = conversation.messages[conversation.messages.length - 1];
+  return res.json({
+    id: saved._id.toString(),
+    role: "assistant",
+    content: saved.content,
+    model: saved.model,
+    createdAt: saved.timestamp,
+    sources,
+  });
+}
+
 async function regenerate(req, res, next) {
   try {
     const { messageId, model } = req.body || {};
+    if (!isDbReady()) {
+      const memoryConversation = memoryConversations.findOne(req.user.id, req.params.id);
+      if (!memoryConversation) {
+        return res.status(404).json({ message: "Conversation not found." });
+      }
+      return regenerateInMemory(req, res, memoryConversation, model, messageId);
+    }
     const conversation = await Conversation.findOne({
       _id: req.params.id,
       userId: req.user.id,
@@ -361,7 +477,7 @@ async function regenerate(req, res, next) {
       systemPrompt,
     });
 
-    conversation.messages.push({
+    addMessage(conversation, {
       role: "assistant",
       content: replyText,
       model: model || conversation.modelId,
@@ -390,6 +506,7 @@ async function getModels(req, res) {
 /** GET /api/chat/settings — current global AI personality (admin managed). */
 async function getGlobalSettings(req, res, next) {
   try {
+    if (!isDbReady()) return res.json({});
     const rows = await Setting.find({});
     const values = rows.reduce((acc, row) => ({ ...acc, [row.key]: row.value }), {});
     res.json(values);

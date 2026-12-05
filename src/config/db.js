@@ -31,3 +31,5 @@ async function connectDB() {
 }
 
 module.exports = connectDB;
+module.exports.isDbReady = () => mongoose.connection.readyState === 1;
+module.exports.connection = mongoose.connection;

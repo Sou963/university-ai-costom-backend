@@ -53,12 +53,113 @@ async function groqResponseError(response) {
     );
     error.statusCode = 429;
     if (retrySeconds) error.retryAfter = retrySeconds;
+    const tpmLimit = text.match(
+      /(?:tokens per minute|\bTPM\b)[\s\S]*?Limit\s+(\d+)[\s\S]*?Used\s+(\d+)[\s\S]*?Requested\s+(\d+)/i
+    );
+    if (tpmLimit) {
+      error.tpmLimit = {
+        limit: Number(tpmLimit[1]),
+        used: Number(tpmLimit[2]),
+      };
+    }
     return error;
   }
 
   const error = new Error(`Groq API error (${response.status}): ${text.slice(0, 300)}`);
   error.statusCode = response.status >= 400 ? response.status : 502;
   return error;
+}
+
+function shortenText(text, maxCharacters) {
+  if (text.length <= maxCharacters) return text;
+  if (maxCharacters <= 0) return "";
+  const headLength = Math.floor(maxCharacters * 0.4);
+  const tailLength = maxCharacters - headLength;
+  return `${text.slice(0, headLength)}\n[Earlier context shortened]\n${text.slice(-tailLength)}`;
+}
+
+function compactPrompt(systemPrompt, messages, maxCharacters) {
+  let lastUserIndex = messages.length - 1;
+  while (lastUserIndex >= 0 && messages[lastUserIndex].role !== "user") {
+    lastUserIndex--;
+  }
+
+  const currentUser = lastUserIndex >= 0 ? messages[lastUserIndex] : null;
+  const userLimit = Math.floor(maxCharacters * 0.35);
+  const compactUser = currentUser
+    ? { ...currentUser, content: shortenText(String(currentUser.content || ""), userLimit) }
+    : null;
+  let remaining = maxCharacters - (compactUser?.content.length || 0);
+
+  const systemLimit = Math.floor(remaining * 0.6);
+  const compactSystem = shortenText(systemPrompt || "", systemLimit);
+  remaining -= compactSystem.length;
+
+  const history = [];
+  for (let i = lastUserIndex - 1; i >= 0 && remaining > 0 && history.length < 4; i--) {
+    const message = messages[i];
+    const content = shortenText(String(message.content || ""), remaining);
+    history.unshift({ role: message.role, content });
+    remaining -= content.length;
+  }
+
+  const trailingMessages = lastUserIndex >= 0 ? messages.slice(lastUserIndex + 1) : [];
+  return {
+    systemPrompt: compactSystem,
+    messages: [...history, ...(compactUser ? [compactUser] : []), ...trailingMessages],
+  };
+}
+
+function promptCharacterCount(systemPrompt, messages) {
+  return (
+    (systemPrompt || "").length +
+    messages.reduce((total, message) => total + String(message.content || "").length, 0)
+  );
+}
+
+async function requestGroq({ model, systemPrompt, messages, temperature, stream }) {
+  const send = (prompt, conversationMessages) =>
+    fetch(GROQ_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${GROQ_KEY}`,
+      },
+      body: JSON.stringify({
+        model: model.id,
+        ...(stream ? { stream: true } : {}),
+        messages: [
+          ...(prompt ? [{ role: "system", content: prompt }] : []),
+          ...conversationMessages.map((message) => ({
+            role: message.role,
+            content: message.content,
+          })),
+        ],
+        max_tokens: MAX_COMPLETION_TOKENS,
+        temperature: temperature ?? 0.6,
+      }),
+    });
+
+  let response = await send(systemPrompt, messages);
+  if (response.ok) return response;
+
+  const error = await groqResponseError(response);
+  if (!error.tpmLimit) throw error;
+
+  const inputBudget =
+    error.tpmLimit.limit - error.tpmLimit.used - MAX_COMPLETION_TOKENS - 128;
+  const characterBudget = inputBudget;
+  if (
+    characterBudget <= 0 ||
+    promptCharacterCount(systemPrompt, messages) <= characterBudget
+  ) {
+    throw error;
+  }
+
+  const compacted = compactPrompt(systemPrompt, messages, characterBudget);
+  response = await send(compacted.systemPrompt, compacted.messages);
+  if (!response.ok) throw await groqResponseError(response);
+  return response;
 }
 
 function listModels() {
@@ -80,26 +181,12 @@ async function generateAiReply({ messages, modelId, systemPrompt, temperature })
     return offlineReply(messages, model.name);
   }
 
-  const response = await fetch(GROQ_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${GROQ_KEY}`,
-    },
-    body: JSON.stringify({
-      model: model.id,
-      messages: [
-        ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
-        ...messages.map((m) => ({ role: m.role, content: m.content })),
-      ],
-      max_tokens: MAX_COMPLETION_TOKENS,
-      temperature: temperature ?? 0.6,
-    }),
+  const response = await requestGroq({
+    model,
+    systemPrompt,
+    messages,
+    temperature,
   });
-
-  if (!response.ok) {
-    throw await groqResponseError(response);
-  }
 
   const data = await response.json();
   return data.choices?.[0]?.message?.content || "";
@@ -120,27 +207,15 @@ async function streamAiReply({ messages, modelId, systemPrompt, temperature, onT
     return text;
   }
 
-  const response = await fetch(GROQ_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${GROQ_KEY}`,
-    },
-    body: JSON.stringify({
-      model: model.id,
-      stream: true,
-      messages: [
-        ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
-        ...messages.map((m) => ({ role: m.role, content: m.content })),
-      ],
-      max_tokens: MAX_COMPLETION_TOKENS,
-      temperature: temperature ?? 0.6,
-    }),
+  const response = await requestGroq({
+    model,
+    systemPrompt,
+    messages,
+    temperature,
+    stream: true,
   });
 
-  if (!response.ok || !response.body) {
-    throw await groqResponseError(response);
-  }
+  if (!response.body) throw new Error("Groq returned an empty streaming response.");
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();

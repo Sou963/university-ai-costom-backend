@@ -88,6 +88,53 @@ test("Groq rate limits return a retryable 429 error", async () => {
   );
 });
 
+test("TPM rate limits retry once with a compacted prompt", async () => {
+  const requests = [];
+  global.fetch = async (_url, options) => {
+    requests.push(JSON.parse(options.body));
+    if (requests.length === 1) {
+      return {
+        ok: false,
+        status: 429,
+        headers: { get: () => null },
+        text: async () =>
+          JSON.stringify({
+            error: {
+              message:
+                "Rate limit reached for tokens per minute (TPM): Limit 8000, Used 4802, Requested 7588. Please try again in 32.9s.",
+            },
+          }),
+      };
+    }
+
+    return {
+      ok: true,
+      json: async () => ({
+        choices: [{ message: { content: "compact answer" } }],
+      }),
+    };
+  };
+
+  const reply = await aiService.generateAiReply({
+    systemPrompt: "Relevant document context ".repeat(600),
+    messages: [
+      { role: "user", content: "An earlier question ".repeat(400) },
+      { role: "assistant", content: "An earlier answer ".repeat(400) },
+      { role: "user", content: "What is the key date?" },
+    ],
+    modelId: "test-groq-model",
+  });
+
+  assert.equal(reply, "compact answer");
+  assert.equal(requests.length, 2);
+  const requestSize = (request) =>
+    request.messages.reduce((total, message) => total + message.content.length, 0);
+  assert.ok(requestSize(requests[1]) < requestSize(requests[0]));
+  assert.ok(
+    requests[1].messages.some((message) => message.content.includes("What is the key date?"))
+  );
+});
+
 test("embeddings are local and deterministic (no API key/provider used)", async () => {
   global.fetch = async () => {
     throw new Error("fetch should not be called for local embeddings");

@@ -70,20 +70,22 @@ async function retrieveContext({ userId, query, topK }) {
   const ownedFilter = isProduction
     ? {
         userId,
+        status: "ready",
         isDemo: { $ne: true },
         $or: [
           { source: { $ne: "university" } },
           { name: { $nin: LEGACY_DEMO_DOCUMENT_NAMES } },
         ],
       }
-    : { userId };
+    : { userId, status: "ready" };
   const universityFilter = isProduction
     ? {
         source: "university",
+        status: "ready",
         isDemo: { $ne: true },
         name: { $nin: LEGACY_DEMO_DOCUMENT_NAMES },
       }
-    : { source: "university" };
+    : { source: "university", status: "ready" };
 
   const ownedDocs = await Document.find(ownedFilter)
     .select("_id name source sourceUrl isDemo");

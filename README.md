@@ -27,9 +27,12 @@ credentials in the Render environment settings as needed. Set `CLIENT_ORIGIN`
 to the deployed frontend's origin before using browser-based requests.
 
 The free web service may spin down when idle, and its filesystem is ephemeral.
-Uploaded original files can be lost when the service restarts; use persistent
-object storage or a paid persistent disk if those files must be retained. The
-database-backed extracted document content remains in MongoDB. Do not run
+The local upload directory is only used for temporary processing; original
+documents are stored in MongoDB GridFS, while extracted document content and
+chat memories are stored in MongoDB.
+Production requests are rejected with HTTP 503 when MongoDB is unavailable,
+instead of reporting success while saving data only in temporary memory. Make
+sure `MONGO_URI` points to a persistent MongoDB deployment. Do not run
 `npm run seed` in production with the development account defaults; configure
 unique seed credentials first.
 

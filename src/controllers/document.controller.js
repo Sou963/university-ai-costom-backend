@@ -1,5 +1,3 @@
-const fs = require("fs/promises");
-const path = require("path");
 const Document = require("../models/Document");
 const DocumentChunk = require("../models/DocumentChunk");
 const { isDbReady } = require("../config/db");
@@ -7,6 +5,10 @@ const memoryDocuments = require("../utils/memoryDocuments");
 const { extractDocument } = require("../utils/textExtract");
 const { indexDocument } = require("../services/rag.service");
 const { generateAiReply } = require("../services/ai.service");
+const {
+  storeDocumentFile,
+  deleteDocumentFile,
+} = require("../services/documentStorage.service");
 
 function publicDocument(doc) {
   return {
@@ -15,6 +17,7 @@ function publicDocument(doc) {
     size: doc.fileSize,
     type: doc.mimeType,
     status: doc.status,
+    error: doc.error || "",
     pages: doc.pages,
     chunks: doc.chunks,
     uploadedAt: doc.createdAt,
@@ -73,30 +76,35 @@ async function uploadDocument(req, res, next) {
       mimeType: req.file.mimetype,
       fileSize: req.file.size,
       status: "processing",
-      storageKey: req.file.filename,
     });
 
-    // Respond immediately, then process in the background.
-    res.status(201).json(publicDocument(document));
+    try {
+      document.storageKey = await storeDocumentFile(
+        req.file.path,
+        req.file.originalname,
+        req.file.mimetype
+      );
+      await document.save();
 
-    (async () => {
-      try {
-        const extracted = await extractDocument(req.file.path, req.file.mimetype);
-        const count = await indexDocument(
-          document._id.toString(),
-          extracted.text,
-          extracted.pages
-        );
-        document.status = "ready";
-        document.chunks = count;
-        document.pages = extracted.pageCount;
-        await document.save();
-      } catch (error) {
-        document.status = "failed";
-        document.error = error.message;
-        await document.save();
-      }
-    })();
+      const extracted = await extractDocument(req.file.path, req.file.mimetype);
+      const count = await indexDocument(
+        document._id.toString(),
+        extracted.text,
+        extracted.pages
+      );
+      if (!count) throw new Error("No readable text was found in the document.");
+      document.status = "ready";
+      document.chunks = count;
+      document.pages = extracted.pageCount;
+      await document.save();
+    } catch (error) {
+      document.status = "failed";
+      document.error = error.message;
+      await document.save();
+      throw error;
+    }
+
+    res.status(201).json(publicDocument(document));
   } catch (error) {
     next(error);
   }
@@ -109,18 +117,15 @@ async function deleteDocument(req, res, next) {
       if (!document) return res.status(404).json({ message: "Document not found." });
       return res.json({ ok: true });
     }
-    const document = await Document.findOneAndDelete({
+    const document = await Document.findOne({
       _id: req.params.id,
       userId: req.user.id,
     });
     if (!document) return res.status(404).json({ message: "Document not found." });
 
+    if (document.storageKey) await deleteDocumentFile(document.storageKey);
     await DocumentChunk.deleteMany({ documentId: document._id.toString() });
-
-    if (document.storageKey) {
-      const filePath = path.join(process.env.UPLOAD_DIR || "/tmp/uploads", document.storageKey);
-      await fs.unlink(filePath).catch(() => {});
-    }
+    await document.deleteOne();
     res.json({ ok: true });
   } catch (error) {
     next(error);
@@ -141,6 +146,13 @@ async function askDocument(req, res, next) {
 
     const document = await Document.findOne({ _id: req.params.id, userId: req.user.id });
     if (!document) return res.status(404).json({ message: "Document not found." });
+    if (document.status !== "ready") {
+      return res.status(409).json({
+        message: "This document is not ready for questions yet.",
+        status: document.status,
+        error: document.error || undefined,
+      });
+    }
 
     const chunks = await DocumentChunk.find({ documentId: document._id.toString() })
       .sort({ chunkIndex: 1 })

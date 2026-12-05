@@ -5,6 +5,7 @@ const DocumentChunk = require("../models/DocumentChunk");
 const Setting = require("../models/Setting");
 const { listModels } = require("../services/ai.service");
 const { indexDocument } = require("../services/rag.service");
+const { deleteDocumentFile } = require("../services/documentStorage.service");
 
 const DEFAULT_SETTINGS = {
   defaultPersonality: "Helpful, thoughtful and concise.",
@@ -140,10 +141,19 @@ async function deleteUser(req, res, next) {
     if (req.params.id === req.user.id) {
       return res.status(400).json({ message: "You cannot delete your own admin account." });
     }
-    const user = await User.findByIdAndDelete(req.params.id);
+    const user = await User.findById(req.params.id);
     if (!user) return res.status(404).json({ message: "User not found." });
+
+    const documents = await Document.find({ userId: req.params.id }).select("_id storageKey");
+    for (const document of documents) {
+      if (document.storageKey) await deleteDocumentFile(document.storageKey);
+    }
+    await DocumentChunk.deleteMany({
+      documentId: { $in: documents.map((document) => document._id.toString()) },
+    });
     await Conversation.deleteMany({ userId: req.params.id });
     await Document.deleteMany({ userId: req.params.id });
+    await user.deleteOne();
     res.json({ ok: true });
   } catch (error) {
     next(error);
@@ -292,9 +302,11 @@ async function createKnowledge(req, res, next) {
 
 async function deleteDocument(req, res, next) {
   try {
-    const doc = await Document.findByIdAndDelete(req.params.id);
+    const doc = await Document.findById(req.params.id);
     if (!doc) return res.status(404).json({ message: "Document not found." });
+    if (doc.storageKey) await deleteDocumentFile(doc.storageKey);
     await DocumentChunk.deleteMany({ documentId: req.params.id });
+    await doc.deleteOne();
     res.json({ ok: true });
   } catch (error) {
     next(error);

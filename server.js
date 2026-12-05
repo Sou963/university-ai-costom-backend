@@ -8,6 +8,7 @@ const cookieParser = require("cookie-parser");
 const rateLimit = require("express-rate-limit");
 
 const connectDB = require("./src/config/db");
+const { ensureDbConnection, dbStatus } = require("./src/config/db");
 const authRoutes = require("./src/routes/auth.routes");
 const chatRoutes = require("./src/routes/chat.routes");
 const documentRoutes = require("./src/routes/document.routes");
@@ -19,6 +20,10 @@ const errorMiddleware = require("./src/middleware/error.middleware");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const isVercel = process.env.VERCEL === "1";
+const isNetlify = process.env.NETLIFY === "true" || process.env.NETLIFY === "1";
+const isServerless = isVercel || isNetlify;
+const requiresPersistentDb = process.env.NODE_ENV === "production" || isServerless;
 
 // ---------------------------------------------------------------------------
 // Security
@@ -48,6 +53,24 @@ app.use(rateLimit({
 }));
 
 // ---------------------------------------------------------------------------
+// Database readiness
+// ---------------------------------------------------------------------------
+// Wait for MongoDB during cold starts. Production/serverless requests must not
+// succeed using temporary in-memory stores when persistent storage is down.
+app.use(async (req, res, next) => {
+  if (req.path === "/api/health") return next();
+
+  const connected = await ensureDbConnection(3500);
+  if (!connected && requiresPersistentDb) {
+    return res.status(503).json({
+      message: "Persistent database unavailable. Configure MONGO_URI; data cannot be saved until the database reconnects.",
+    });
+  }
+
+  next();
+});
+
+// ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
 app.use("/api/auth", authRoutes);
@@ -68,11 +91,20 @@ app.get("/", (_req, res) => {
 });
 
 app.get("/api/health", (_req, res) => {
+  const status = dbStatus();
+  const persistentStorageRequired = requiresPersistentDb;
   res.json({
     ok: true,
     message: "University AI Assistant backend is running",
     time: new Date().toISOString(),
-    db: ["disconnected", "connected", "connecting", "disconnecting"][require("mongoose").connection.readyState] || "unknown",
+    db: status.state,
+    persistence: status.ready
+      ? "mongodb"
+      : persistentStorageRequired
+        ? "unavailable"
+        : "memory (temporary)",
+    mongoUriConfigured: status.uriConfigured,
+    dbError: status.error ? String(status.error).slice(0, 200) : null,
   });
 });
 
@@ -85,10 +117,6 @@ app.use(errorMiddleware);
 // ---------------------------------------------------------------------------
 // Start / Export
 // ---------------------------------------------------------------------------
-const isVercel = process.env.VERCEL === "1";
-const isNetlify = process.env.NETLIFY === "true" || process.env.NETLIFY === "1";
-const isServerless = isVercel || isNetlify;
-
 // In serverless mode there is no long-running process, so connect MongoDB
 // at cold start. mongoose caches the connection across warm invocations,
 // making the /api routes work instead of buffering and timing out.

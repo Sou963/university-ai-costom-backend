@@ -113,11 +113,17 @@ async function buildContext(user, content, personality) {
     };
   }
 
-  const [university, retrieved, memories] = await Promise.all([
+  const [university, retrieved, memorySetting] = await Promise.all([
     getUniversitySnapshot(user),
     retrieveContext({ userId: user.id, query: content }),
-    Memory.find({ userId: user.id }).sort({ updatedAt: -1 }).limit(10),
+    Setting.findOne({ key: `memoryEnabled:${user.id}` }),
   ]);
+  const memories =
+    memorySetting?.value === "false"
+      ? []
+      : await Memory.find({ userId: user.id, enabled: { $ne: false } })
+          .sort({ updatedAt: -1 })
+          .limit(10);
 
   return {
     systemPrompt: buildSystemPrompt(personality, {

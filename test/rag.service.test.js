@@ -31,12 +31,14 @@ test("production retrieval excludes development sample documents", async () => {
 
   assert.deepEqual(context, []);
   assert.equal(filters.length, 2);
+  assert.equal(filters[0].status, "ready");
   assert.equal(filters[0].isDemo.$ne, true);
   assert.deepEqual(filters[0].$or[1].name.$nin, [
     "University Student Handbook 2026",
     "CSE Department Student Guide 2026",
   ]);
   assert.equal(filters[1].source, "university");
+  assert.equal(filters[1].status, "ready");
   assert.equal(filters[1].isDemo.$ne, true);
 });
 

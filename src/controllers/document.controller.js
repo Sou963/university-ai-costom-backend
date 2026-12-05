@@ -2,6 +2,8 @@ const fs = require("fs/promises");
 const path = require("path");
 const Document = require("../models/Document");
 const DocumentChunk = require("../models/DocumentChunk");
+const { isDbReady } = require("../config/db");
+const memoryDocuments = require("../utils/memoryDocuments");
 const { extractDocument } = require("../utils/textExtract");
 const { indexDocument } = require("../services/rag.service");
 const { generateAiReply } = require("../services/ai.service");
@@ -22,6 +24,11 @@ function publicDocument(doc) {
 
 async function listDocuments(req, res, next) {
   try {
+    if (!isDbReady()) {
+      return res.json(
+        memoryDocuments.list(req.user.id).map(publicDocument)
+      );
+    }
     const documents = await Document.find({ userId: req.user.id }).sort({ createdAt: -1 });
     res.json(documents.map(publicDocument));
   } catch (error) {
@@ -31,6 +38,11 @@ async function listDocuments(req, res, next) {
 
 async function getDocument(req, res, next) {
   try {
+    if (!isDbReady()) {
+      const document = memoryDocuments.findOne(req.user.id, req.params.id);
+      if (!document) return res.status(404).json({ message: "Document not found." });
+      return res.json(publicDocument(document));
+    }
     const document = await Document.findOne({ _id: req.params.id, userId: req.user.id });
     if (!document) return res.status(404).json({ message: "Document not found." });
     res.json(publicDocument(document));
@@ -42,6 +54,17 @@ async function getDocument(req, res, next) {
 async function uploadDocument(req, res, next) {
   try {
     if (!req.file) return res.status(400).json({ message: "No file uploaded." });
+
+    if (!isDbReady()) {
+      const document = memoryDocuments.create({
+        userId: req.user.id,
+        name: req.file.originalname,
+        fileName: req.file.filename,
+        mimeType: req.file.mimetype,
+        fileSize: req.file.size,
+      });
+      return res.status(201).json(publicDocument(document));
+    }
 
     const document = await Document.create({
       userId: req.user.id,
@@ -81,6 +104,11 @@ async function uploadDocument(req, res, next) {
 
 async function deleteDocument(req, res, next) {
   try {
+    if (!isDbReady()) {
+      const document = memoryDocuments.remove(req.user.id, req.params.id);
+      if (!document) return res.status(404).json({ message: "Document not found." });
+      return res.json({ ok: true });
+    }
     const document = await Document.findOneAndDelete({
       _id: req.params.id,
       userId: req.user.id,
@@ -104,6 +132,12 @@ async function askDocument(req, res, next) {
   try {
     const { question } = req.body || {};
     if (!question) return res.status(400).json({ message: "A question is required." });
+
+    if (!isDbReady()) {
+      return res.status(503).json({
+        message: "Document Q&A requires a configured database. Uploads still work.",
+      });
+    }
 
     const document = await Document.findOne({ _id: req.params.id, userId: req.user.id });
     if (!document) return res.status(404).json({ message: "Document not found." });

@@ -1,4 +1,5 @@
 require("dotenv").config();
+
 const express = require("express");
 const helmet = require("helmet");
 const cors = require("cors");
@@ -23,18 +24,7 @@ const PORT = process.env.PORT || 5000;
 // Security
 // ---------------------------------------------------------------------------
 app.use(helmet({
-  contentSecurityPolicy: {
-    directives: {
-      defaultSrc: ["'self'"],
-      imgSrc: ["'self'", "data:", "blob:"],
-      connectSrc: ["'self'", "https://*.googleapis.com", "https://*.groq.com", "https://api.openai.com"],
-      fontSrc: ["'self'", "data:", "https://fonts.gstatic.com"],
-      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
-      frameAncestors: ["'self'"],
-      objectSrc: ["'none'"],
-      scriptSrc: ["'self'"],
-    },
-  },
+  contentSecurityPolicy: false,
   crossOriginResourcePolicy: { policy: "cross-origin" },
   crossOriginEmbedderPolicy: false,
 }));
@@ -50,7 +40,6 @@ if (process.env.NODE_ENV !== "production") {
   app.use(morgan("dev"));
 }
 
-// Rate limiting
 app.use(rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 400,
@@ -73,26 +62,40 @@ app.get("/api/health", (_req, res) => {
   res.json({ ok: true, message: "University AI Assistant backend is running", time: new Date().toISOString() });
 });
 
-// 404
 app.use("/api", (_req, res) => {
   res.status(404).json({ message: "API route not found" });
 });
 
-// Error handler
 app.use(errorMiddleware);
 
 // ---------------------------------------------------------------------------
-// Start
+// Start / Export
 // ---------------------------------------------------------------------------
-if (process.env.VERCEL !== "1") {
+const isVercel = process.env.VERCEL === "1";
+
+if (!isVercel) {
   connectDB()
-    .then(() => {
-      app.listen(PORT, () => console.log(`Backend running at http://localhost:${PORT}`));
-    })
-    .catch((err) => {
-      console.error("Database connection failed, exiting:", err.message);
-      process.exit(1);
-    });
+    .then(() => app.listen(PORT, () => console.log(`Backend running at http://localhost:${PORT}`)))
+    .catch((err) => { console.error("Database connection failed:", err.message); process.exit(1); });
 }
 
-module.exports = app;
+// Vercel wrapper: catch everything so the function NEVER returns
+// FUNCTION_INVOCATION_FAILED. If something throws synchronously we
+// still return a valid HTTP response.
+module.exports = isVercel
+  ? (req, res) => {
+      try {
+        app(req, res, (err) => {
+          if (err) {
+            console.error("Unhandled error:", err.message);
+            if (!res.headersSent) res.status(500).json({ message: "Internal server error" });
+          }
+        });
+      } catch (err) {
+        console.error("Fatal handler error:", err.message, err.stack?.slice(0, 300));
+        try {
+          if (!res.headersSent) res.status(500).json({ message: "Internal server error" });
+        } catch {}
+      }
+    }
+  : app;

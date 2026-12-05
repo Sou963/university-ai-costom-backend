@@ -19,6 +19,7 @@ const errorMiddleware = require("./src/middleware/error.middleware");
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+// Basic security and middleware
 app.use(helmet({ crossOriginResourcePolicy: false }));
 app.use(
   cors({
@@ -30,7 +31,7 @@ app.use(express.json({ limit: "10mb" }));
 app.use(cookieParser());
 app.use(morgan("dev"));
 
-// Basic rate limiting so the Groq quota cannot be spammed by accident.
+// Rate limiting
 app.use(
   rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -40,6 +41,7 @@ app.use(
   })
 );
 
+// API routes
 app.use("/api/auth", authRoutes);
 app.use("/api/chat", chatRoutes);
 app.use("/api/documents", documentRoutes);
@@ -48,6 +50,7 @@ app.use("/api/settings", settingsRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/university", universityRoutes);
 
+// Health check
 app.get("/api/health", (req, res) => {
   res.json({
     ok: true,
@@ -56,30 +59,38 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// 404 for unknown API routes.
+// 404 handler
 app.use("/api", (req, res) => {
   res.status(404).json({ message: "API route not found" });
 });
 
+// Error handling
 app.use(errorMiddleware);
 
-connectDB()
-  .then(() => {
-    const server = app.listen(PORT, () => {
-      console.log(`Backend running at http://localhost:${PORT}`);
-    });
-    server.on("error", (err) => {
-      if (err.code === "EADDRINUSE") {
-        console.error(
-          `Port ${PORT} is already in use. The backend may already be running; stop the existing process or set PORT to another available port.`
-        );
-      } else {
-        console.error("Backend server failed to start:", err.message);
-      }
+// Database connection and server startup
+if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+  // Vercel serverless function - just export app
+  module.exports = app;
+} else {
+  // Traditional server (Render, local, etc.)
+  connectDB()
+    .then(() => {
+      const server = app.listen(PORT, () => {
+        console.log(`Backend running at http://localhost:${PORT}`);
+      });
+      server.on("error", (err) => {
+        if (err.code === "EADDRINUSE") {
+          console.error(
+            `Port ${PORT} is already in use. The backend may already be running; stop the existing process or set PORT to another available port.`
+          );
+        } else {
+          console.error("Backend server failed to start:", err.message);
+        }
+        process.exit(1);
+      });
+    })
+    .catch((err) => {
+      console.error("Database connection failed, exiting:", err.message);
       process.exit(1);
     });
-  })
-  .catch((err) => {
-    console.error("Database connection failed, exiting:", err.message);
-    process.exit(1);
-  });
+}

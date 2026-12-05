@@ -2,7 +2,7 @@ const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
 
-const UPLOAD_DIR = process.env.UPLOAD_DIR || "uploads";
+const UPLOAD_DIR = process.env.UPLOAD_DIR || "/tmp/uploads";
 const MAX_UPLOAD_MB = parseInt(process.env.MAX_UPLOAD_MB || "15", 10);
 
 if (!fs.existsSync(UPLOAD_DIR)) {

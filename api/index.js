@@ -1,10 +1,9 @@
 /**
  * Vercel serverless entry point for the University AI Assistant backend.
  *
- * Exports the Express app as a serverless handler. MongoDB connection is
- * attempted on cold starts but failures are handled gracefully — the app
- * remains functional (returning appropriate responses) even without DB
- * connectivity, so the function never crashes with FUNCTION_INVOCATION_FAILED.
+ * Exports a proper (req, res) handler wrapping the Express app. MongoDB
+ * connection is attempted with a timeout so a slow/unreachable DB never
+ * hangs the cold start and never causes FUNCTION_INVOCATION_FAILED.
  *
  * mongoose caches the connection across warm invocations.
  */
@@ -12,30 +11,47 @@
 const connectDB = require("../src/config/db");
 const app = require("../server");
 
-// Attempt to connect to MongoDB; if it fails, retry later on next request
-// rather than crashing the cold start.
+// Attempt to connect to MongoDB with a timeout so the cold start never hangs.
+const DB_TIMEOUT_MS = parseInt(process.env.DB_CONNECT_TIMEOUT_MS || "5000", 10);
 let dbReady = false;
-connectDB()
+
+const dbPromise = connectDB()
   .then(() => {
     dbReady = true;
     console.log("✅ MongoDB connected on cold start (warm caching will persist)");
   })
   .catch((err) => {
     console.warn("⚠️ MongoDB connection not available on cold start:", err.message);
-    // Do NOT crash; function will retry DB connection lazily on first request.
-    // We mark as not ready so routes can respond appropriately.
   });
+
+const dbTimeout = new Promise((_resolve) => {
+  setTimeout(_resolve, DB_TIMEOUT_MS);
+});
+
+Promise.race([dbPromise, dbTimeout]).catch(() => {
+  // Timeout or error — do not crash cold start.
+});
+
+// Wrap Express app in a Vercel-compatible handler so errors are caught
+// and never surface as FUNCTION_INVOCATION_FAILED.
+module.exports = (req, res) => {
+  app(req, res, (err) => {
+    if (err) {
+      console.error("⚠️ Request error:", err.message, err.stack);
+      res.status(err.statusCode || 500).json({
+        message: err.message || "Internal server error",
+        ...(process.env.NODE_ENV === "development" && { stack: err.stack }),
+      });
+    }
+  });
+};
 
 // Handle unhandled promise rejections and uncaught exceptions gracefully
 // so Vercel never sees FUNCTION_INVOCATION_FAILED.
 process.on("unhandledRejection", (reason) => {
   console.error("⚠️ Unhandled Rejection at:", reason.stack || reason);
-  // Do not crash; let Vercel capture the error without killing the process.
 });
 
 process.on("uncaughtException", (err) => {
   console.error("⚠️ Uncaught Exception:", err.message, err.stack);
-  // Do not crash; respond to pending requests and exit cleanly.
 });
-
-module.exports = app;

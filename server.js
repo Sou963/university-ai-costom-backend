@@ -58,6 +58,15 @@ app.use("/api/settings", settingsRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/university", universityRoutes);
 
+app.get("/", (_req, res) => {
+  res.json({
+    ok: true,
+    message: "University AI Assistant backend is running",
+    health: "/api/health",
+    time: new Date().toISOString(),
+  });
+});
+
 app.get("/api/health", (_req, res) => {
   res.json({ ok: true, message: "University AI Assistant backend is running", time: new Date().toISOString() });
 });

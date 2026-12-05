@@ -12,6 +12,28 @@ const {
 const { retrieveContext, formatContext } = require("../services/rag.service");
 const { getUniversitySnapshot } = require("../services/university.service");
 
+function recentHistory(messages, excludedMessageId) {
+  const candidates = messages.filter(
+    (message) => !excludedMessageId || message._id.toString() !== excludedMessageId
+  );
+  const history = [];
+  let remainingCharacters = 2000;
+
+  for (let i = candidates.length - 1; i >= 0 && history.length < 4; i--) {
+    if (remainingCharacters <= 0) break;
+    const message = candidates[i];
+    const content = String(message.content || "");
+    const keptContent =
+      content.length > remainingCharacters
+        ? content.slice(-remainingCharacters)
+        : content;
+    history.unshift({ role: message.role, content: keptContent });
+    remainingCharacters -= keptContent.length;
+  }
+
+  return history;
+}
+
 function addMessage(conversation, message) {
   // A mongoose document has a `$__` internal property; a plain in-memory
   // conversation does not. Use that to decide how to add a message.
@@ -238,10 +260,7 @@ async function createOrSend(req, res, next) {
 
     const conversation = await findOrCreateConversation(req, model);
 
-    const history = conversation.messages.map((message) => ({
-      role: message.role,
-      content: message.content,
-    }));
+    const history = recentHistory(conversation.messages);
 
     const { systemPrompt, sources } = await buildContext(req.user, content, personality);
 
@@ -305,10 +324,7 @@ async function streamMessage(req, res, next) {
     res.flushHeaders?.();
 
     const conversation = await findOrCreateConversation(req, model);
-    const history = conversation.messages.map((message) => ({
-      role: message.role,
-      content: message.content,
-    }));
+    const history = recentHistory(conversation.messages);
     const { systemPrompt, sources } = await buildContext(req.user, content, personality);
     const messages = [...history, { role: "user", content }];
 
@@ -406,9 +422,7 @@ async function regenerateInMemory(req, res, conversation, model, messageId) {
   const lastUser = [...conversation.messages].reverse().find((m) => m.role === "user");
   if (!lastUser) return res.status(400).json({ message: "No user message to regenerate." });
 
-  const history = conversation.messages
-    .filter((m) => m._id.toString() !== lastUser._id.toString())
-    .map((m) => ({ role: m.role, content: m.content }));
+  const history = recentHistory(conversation.messages, lastUser._id.toString());
 
   const { systemPrompt, sources } = await buildContext(
     req.user,
@@ -467,9 +481,7 @@ async function regenerate(req, res, next) {
     const lastUser = [...conversation.messages].reverse().find((m) => m.role === "user");
     if (!lastUser) return res.status(400).json({ message: "No user message to regenerate." });
 
-    const history = conversation.messages
-      .filter((m) => m._id.toString() !== lastUser._id.toString())
-      .map((m) => ({ role: m.role, content: m.content }));
+    const history = recentHistory(conversation.messages, lastUser._id.toString());
 
     const { systemPrompt, sources } = await buildContext(
       req.user,

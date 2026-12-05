@@ -34,6 +34,32 @@ const MODEL_CATALOG = [
 ];
 
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+const MAX_COMPLETION_TOKENS = 512;
+
+async function groqResponseError(response) {
+  const text = await response.text();
+
+  if (response.status === 429) {
+    const retryHeader = response.headers?.get("retry-after");
+    const retryFromBody = text.match(/try again in\s+([\d.]+)\s*s/i)?.[1];
+    const retryAfter = Number.parseFloat(retryHeader || retryFromBody);
+    const retrySeconds = Number.isFinite(retryAfter)
+      ? Math.max(1, Math.ceil(retryAfter))
+      : null;
+    const error = new Error(
+      retrySeconds
+        ? `Groq rate limit reached. Please try again in ${retrySeconds} seconds.`
+        : "Groq rate limit reached. Please wait a moment and try again."
+    );
+    error.statusCode = 429;
+    if (retrySeconds) error.retryAfter = retrySeconds;
+    return error;
+  }
+
+  const error = new Error(`Groq API error (${response.status}): ${text.slice(0, 300)}`);
+  error.statusCode = response.status >= 400 ? response.status : 502;
+  return error;
+}
 
 function listModels() {
   return MODEL_CATALOG;
@@ -66,13 +92,13 @@ async function generateAiReply({ messages, modelId, systemPrompt, temperature })
         ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
         ...messages.map((m) => ({ role: m.role, content: m.content })),
       ],
+      max_tokens: MAX_COMPLETION_TOKENS,
       temperature: temperature ?? 0.6,
     }),
   });
 
   if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`Groq API error (${response.status}): ${text.slice(0, 300)}`);
+    throw await groqResponseError(response);
   }
 
   const data = await response.json();
@@ -107,13 +133,13 @@ async function streamAiReply({ messages, modelId, systemPrompt, temperature, onT
         ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
         ...messages.map((m) => ({ role: m.role, content: m.content })),
       ],
+      max_tokens: MAX_COMPLETION_TOKENS,
       temperature: temperature ?? 0.6,
     }),
   });
 
   if (!response.ok || !response.body) {
-    const text = await response.text().catch(() => "");
-    throw new Error(`Groq API error (${response.status}): ${text.slice(0, 300)}`);
+    throw await groqResponseError(response);
   }
 
   const reader = response.body.getReader();

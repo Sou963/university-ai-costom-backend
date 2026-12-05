@@ -49,6 +49,7 @@ test("Groq generation and streaming use the configured server key", async () => 
     "Bearer test-groq-key"
   );
   assert.equal(JSON.parse(requests[0].options.body).model, "test-groq-model");
+  assert.equal(JSON.parse(requests[0].options.body).max_tokens, 512);
 
   const tokens = [];
   const streamed = await aiService.streamAiReply({
@@ -58,6 +59,33 @@ test("Groq generation and streaming use the configured server key", async () => 
   });
   assert.equal(streamed, "streamed answer");
   assert.deepEqual(tokens, ["streamed answer"]);
+});
+
+test("Groq rate limits return a retryable 429 error", async () => {
+  global.fetch = async () => ({
+    ok: false,
+    status: 429,
+    headers: { get: () => null },
+    text: async () =>
+      JSON.stringify({
+        error: {
+          message: "Rate limit reached. Please try again in 32.9s.",
+        },
+      }),
+  });
+
+  await assert.rejects(
+    aiService.generateAiReply({
+      messages: [{ role: "user", content: "Question" }],
+      modelId: "test-groq-model",
+    }),
+    (error) => {
+      assert.equal(error.statusCode, 429);
+      assert.equal(error.retryAfter, 33);
+      assert.match(error.message, /try again in 33 seconds/i);
+      return true;
+    }
+  );
 });
 
 test("embeddings are local and deterministic (no API key/provider used)", async () => {

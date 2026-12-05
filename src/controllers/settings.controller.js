@@ -1,4 +1,6 @@
 const Setting = require("../models/Setting");
+const { isDbReady } = require("../config/db");
+const memoryStore = require("../utils/memoryMemories");
 
 const DEFAULT_PERSONALITY = {
   assistantName: "Nova",
@@ -13,6 +15,12 @@ const DEFAULT_PERSONALITY = {
 
 async function getPersonality(req, res, next) {
   try {
+    if (!isDbReady()) {
+      return res.json({
+        ...DEFAULT_PERSONALITY,
+        ...memoryStore.getPersonality(req.user.id),
+      });
+    }
     const row = await Setting.findOne({ key: `personality:${req.user.id}` });
     const saved = row ? JSON.parse(row.value) : {};
     res.json({ ...DEFAULT_PERSONALITY, ...saved });
@@ -35,6 +43,11 @@ async function savePersonality(req, res, next) {
     const values = {};
     for (const key of allowed) {
       if (req.body[key] !== undefined) values[key] = req.body[key];
+    }
+
+    if (!isDbReady()) {
+      const saved = memoryStore.setPersonality(req.user.id, values);
+      return res.json({ ...DEFAULT_PERSONALITY, ...saved });
     }
 
     await Setting.findOneAndUpdate(

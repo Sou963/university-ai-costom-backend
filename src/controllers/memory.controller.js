@@ -2,6 +2,9 @@ const Memory = require("../models/Memory");
 const MemorySuggestion = require("../models/MemorySuggestion");
 const Conversation = require("../models/Conversation");
 const Setting = require("../models/Setting");
+const { isDbReady } = require("../config/db");
+const memoryStore = require("../utils/memoryMemories");
+const memoryConversations = require("../utils/memoryConversations");
 
 function publicMemory(memory) {
   return {
@@ -28,6 +31,9 @@ function publicSuggestion(suggestion) {
 
 async function listMemories(req, res, next) {
   try {
+    if (!isDbReady()) {
+      return res.json(memoryStore.listMemories(req.user.id).map(publicMemory));
+    }
     const memories = await Memory.find({ userId: req.user.id }).sort({ createdAt: -1 });
     res.json(memories.map(publicMemory));
   } catch (error) {
@@ -40,6 +46,17 @@ async function createMemory(req, res, next) {
     const { content, category, title, tags } = req.body || {};
     if (!content || !String(content).trim()) {
       return res.status(400).json({ message: "Memory content is required." });
+    }
+    if (!isDbReady()) {
+      const memory = memoryStore.createMemory({
+        userId: req.user.id,
+        content: String(content).trim(),
+        category: category || "other",
+        title: title || String(content).trim().slice(0, 60),
+        tags: tags || [],
+        source: "manual",
+      });
+      return res.status(201).json(publicMemory(memory));
     }
     const memory = await Memory.create({
       userId: req.user.id,
@@ -61,6 +78,11 @@ async function updateMemory(req, res, next) {
     ["content", "category", "title", "tags", "enabled"].forEach((key) => {
       if (req.body[key] !== undefined) updates[key] = req.body[key];
     });
+    if (!isDbReady()) {
+      const memory = memoryStore.updateMemory(req.user.id, req.params.id, updates);
+      if (!memory) return res.status(404).json({ message: "Memory not found." });
+      return res.json(publicMemory(memory));
+    }
     const memory = await Memory.findOneAndUpdate(
       { _id: req.params.id, userId: req.user.id },
       updates,
@@ -75,6 +97,11 @@ async function updateMemory(req, res, next) {
 
 async function deleteMemory(req, res, next) {
   try {
+    if (!isDbReady()) {
+      const memory = memoryStore.removeMemory(req.user.id, req.params.id);
+      if (!memory) return res.status(404).json({ message: "Memory not found." });
+      return res.json({ ok: true });
+    }
     const memory = await Memory.findOneAndDelete({ _id: req.params.id, userId: req.user.id });
     if (!memory) return res.status(404).json({ message: "Memory not found." });
     res.json({ ok: true });
@@ -86,6 +113,13 @@ async function deleteMemory(req, res, next) {
 async function toggleMemory(req, res, next) {
   try {
     const { enabled } = req.body || {};
+    if (!isDbReady()) {
+      const memory = memoryStore.updateMemory(req.user.id, req.params.id, {
+        enabled: Boolean(enabled),
+      });
+      if (!memory) return res.status(404).json({ message: "Memory not found." });
+      return res.json({ id: memory._id.toString(), enabled: memory.enabled });
+    }
     const memory = await Memory.findOneAndUpdate(
       { _id: req.params.id, userId: req.user.id },
       { enabled: Boolean(enabled) },
@@ -100,6 +134,9 @@ async function toggleMemory(req, res, next) {
 
 async function getMemorySettings(req, res, next) {
   try {
+    if (!isDbReady()) {
+      return res.json({ enabled: memoryStore.getMemoryEnabled(req.user.id) });
+    }
     const row = await Setting.findOne({ key: `memoryEnabled:${req.user.id}` });
     res.json({ enabled: row ? row.value === "true" : true });
   } catch (error) {
@@ -110,6 +147,10 @@ async function getMemorySettings(req, res, next) {
 async function setMemorySettings(req, res, next) {
   try {
     const enabled = Boolean(req.body?.enabled);
+    if (!isDbReady()) {
+      memoryStore.setMemoryEnabled(req.user.id, enabled);
+      return res.json({ enabled });
+    }
     await Setting.findOneAndUpdate(
       { key: `memoryEnabled:${req.user.id}` },
       { value: String(enabled), updatedAt: new Date() },
@@ -127,12 +168,19 @@ async function setMemorySettings(req, res, next) {
  */
 async function listSuggestions(req, res, next) {
   try {
-    const existing = await MemorySuggestion.find({ userId: req.user.id, status: "pending" });
-    if (existing.length) return res.json(existing.map(publicSuggestion));
+    if (!isDbReady()) {
+      const pending = memoryStore.listPendingSuggestions(req.user.id);
+      if (pending.length) return res.json(pending.map(publicSuggestion));
+    } else {
+      const existing = await MemorySuggestion.find({ userId: req.user.id, status: "pending" });
+      if (existing.length) return res.json(existing.map(publicSuggestion));
+    }
 
-    const conversations = await Conversation.find({ userId: req.user.id })
-      .sort({ updatedAt: -1 })
-      .limit(5);
+    const conversations = !isDbReady()
+      ? memoryConversations.list(req.user.id).slice(0, 5)
+      : await Conversation.find({ userId: req.user.id })
+          .sort({ updatedAt: -1 })
+          .limit(5);
 
     const texts = conversations
       .flatMap((conversation) => conversation.messages)
@@ -161,11 +209,17 @@ async function listSuggestions(req, res, next) {
 
     const saved = [];
     for (const candidate of candidates.slice(0, 3)) {
-      const suggestion = await MemorySuggestion.create({
-        userId: req.user.id,
-        content: candidate.content,
-        category: candidate.category,
-      });
+      const suggestion = !isDbReady()
+        ? memoryStore.createSuggestion({
+            userId: req.user.id,
+            content: candidate.content,
+            category: candidate.category,
+          })
+        : await MemorySuggestion.create({
+            userId: req.user.id,
+            content: candidate.content,
+            category: candidate.category,
+          });
       saved.push(suggestion);
     }
 
@@ -177,6 +231,19 @@ async function listSuggestions(req, res, next) {
 
 async function approveSuggestion(req, res, next) {
   try {
+    if (!isDbReady()) {
+      const suggestion = memoryStore.updateSuggestion(req.user.id, req.params.id, "approved");
+      if (!suggestion) return res.status(404).json({ message: "Suggestion not found." });
+      memoryStore.createMemory({
+        userId: req.user.id,
+        title: suggestion.content.slice(0, 60),
+        content: suggestion.content,
+        category: suggestion.category,
+        source: "ai",
+      });
+      return res.json({ ok: true });
+    }
+
     const suggestion = await MemorySuggestion.findOneAndUpdate(
       { _id: req.params.id, userId: req.user.id, status: "pending" },
       { status: "approved" },
@@ -199,6 +266,11 @@ async function approveSuggestion(req, res, next) {
 
 async function rejectSuggestion(req, res, next) {
   try {
+    if (!isDbReady()) {
+      const suggestion = memoryStore.updateSuggestion(req.user.id, req.params.id, "rejected");
+      if (!suggestion) return res.status(404).json({ message: "Suggestion not found." });
+      return res.json({ ok: true });
+    }
     const suggestion = await MemorySuggestion.findOneAndUpdate(
       { _id: req.params.id, userId: req.user.id, status: "pending" },
       { status: "rejected" },

@@ -1,6 +1,12 @@
 const bcrypt = require("bcryptjs");
 const User = require("../models/User");
+const { isDbReady } = require("../config/db");
 const { signToken, publicUser, COOKIE_NAME } = require("../utils/token");
+
+const DB_UNAVAILABLE = {
+  message:
+    "Accounts need a database connection. Set MONGO_URI on the server to enable registration and login.",
+};
 
 // Cookie settings shared by login/register/logout.
 // localhost:3000 -> localhost:5000 is same-site, so "lax" works in dev.
@@ -24,6 +30,7 @@ async function register(req, res, next) {
     if (String(password).length < 6) {
       return res.status(400).json({ message: "Password must be at least 6 characters." });
     }
+    if (!isDbReady()) return res.status(503).json(DB_UNAVAILABLE);
 
     const normalizedEmail = String(email).trim().toLowerCase();
     const existing = await User.findOne({ email: normalizedEmail });
@@ -52,6 +59,7 @@ async function login(req, res, next) {
     if (!email || !password) {
       return res.status(400).json({ message: "Email and password are required." });
     }
+    if (!isDbReady()) return res.status(503).json(DB_UNAVAILABLE);
 
     const user = await User.findOne({ email: String(email).trim().toLowerCase() });
     if (!user) {
@@ -72,11 +80,11 @@ async function login(req, res, next) {
 
 async function me(req, res, next) {
   try {
-    if (req.user?.isGuest) {
+    if (req.user?.isGuest || !isDbReady()) {
       return res.json({
-        id: req.user.id,
-        name: "Guest",
-        email: req.user.email,
+        id: req.user?.id || "guest",
+        name: req.user?.isGuest ? "Guest" : "User",
+        email: req.user?.email || "guest@local",
         role: "student",
         isGuest: true,
       });
@@ -95,6 +103,7 @@ async function updateProfile(req, res, next) {
     if (!name || !String(name).trim()) {
       return res.status(400).json({ message: "Name cannot be empty." });
     }
+    if (!isDbReady()) return res.status(503).json(DB_UNAVAILABLE);
     const user = await User.findByIdAndUpdate(
       req.user.id,
       { name: String(name).trim() },
@@ -116,6 +125,7 @@ async function changePassword(req, res, next) {
     if (String(newPassword).length < 6) {
       return res.status(400).json({ message: "New password must be at least 6 characters." });
     }
+    if (!isDbReady()) return res.status(503).json(DB_UNAVAILABLE);
 
     const user = await User.findById(req.user.id);
     if (!user) return res.status(404).json({ message: "User not found." });

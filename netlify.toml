@@ -1,0 +1,11 @@
+[build]
+  functions = "netlify/functions"
+  command = "npm install"
+
+[context.deploy-preview]
+  command = "npm install"
+  publish = "."
+
+[context.branch-deploy]
+  command = "npm install"
+  publish = "."

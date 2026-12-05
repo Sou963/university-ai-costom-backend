@@ -72,8 +72,9 @@ app.use(errorMiddleware);
 // Start / Export
 // ---------------------------------------------------------------------------
 const isVercel = process.env.VERCEL === "1";
+const isNetlify = process.env.NETLIFY === "true" || process.env.NETLIFY === "1";
 
-if (!isVercel) {
+if (!isVercel && !isNetlify) {
   connectDB()
     .then(() => app.listen(PORT, () => console.log(`Backend running at http://localhost:${PORT}`)))
     .catch((err) => { console.error("Database connection failed:", err.message); process.exit(1); });
@@ -82,20 +83,22 @@ if (!isVercel) {
 // Vercel wrapper: catch everything so the function NEVER returns
 // FUNCTION_INVOCATION_FAILED. If something throws synchronously we
 // still return a valid HTTP response.
-module.exports = isVercel
-  ? (req, res) => {
-      try {
-        app(req, res, (err) => {
-          if (err) {
-            console.error("Unhandled error:", err.message);
-            if (!res.headersSent) res.status(500).json({ message: "Internal server error" });
-          }
-        });
-      } catch (err) {
-        console.error("Fatal handler error:", err.message, err.stack?.slice(0, 300));
-        try {
+if (isVercel) {
+  module.exports = (req, res) => {
+    try {
+      app(req, res, (err) => {
+        if (err) {
+          console.error("Unhandled error:", err.message);
           if (!res.headersSent) res.status(500).json({ message: "Internal server error" });
-        } catch {}
-      }
+        }
+      });
+    } catch (err) {
+      console.error("Fatal handler error:", err.message, err.stack?.slice(0, 300));
+      try {
+        if (!res.headersSent) res.status(500).json({ message: "Internal server error" });
+      } catch {}
     }
-  : app;
+  };
+} else {
+  module.exports = app;
+}

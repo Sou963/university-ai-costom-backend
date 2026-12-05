@@ -19,48 +19,48 @@ const errorMiddleware = require("./src/middleware/error.middleware");
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Security hardening
+// ---------------------------------------------------------------------------
+// Security
+// ---------------------------------------------------------------------------
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      imgSrc: ["'self'", "data:"],
-      connectSrc: ["'self'", "https://*.google.com", "https://*.groq.cloud", "https://*.openai.com", "wss://*.gemini.dev"],
-      fontSrc: ["'self'", "data:"],
-      mediaSrc: ["'self'", "data:"],
+      imgSrc: ["'self'", "data:", "blob:"],
+      connectSrc: ["'self'", "https://*.googleapis.com", "https://*.groq.com", "https://api.openai.com"],
+      fontSrc: ["'self'", "data:", "https://fonts.gstatic.com"],
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+      frameAncestors: ["'self'"],
       objectSrc: ["'none'"],
-      scriptSrc: ["'self'", "'unsafe-inline'", "https://*.google.com", "https://*.groq.cloud", "https://*.openai.com", "https://*.openai.com", "https://*.openai.com"],
-      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://fonts.gstatic.com", "https://unpkg.com"]
-    }
+      scriptSrc: ["'self'"],
+    },
   },
-  crossOriginResourcePolicy: false,
-  crossOriginEmbedderPolicy: "require-corp",
-  crossOriginOpenerPolicy: "same-origin",
-  frameAncestors: ["'self'"]
+  crossOriginResourcePolicy: { policy: "cross-origin" },
+  crossOriginEmbedderPolicy: false,
 }));
 
-app.use(
-  cors({
-    origin: process.env.CLIENT_ORIGIN ? process.env.CLIENT_ORIGIN.split(",") : true,
-    credentials: true,
-  })
-);
+app.use(cors({
+  origin: process.env.CLIENT_ORIGIN ? process.env.CLIENT_ORIGIN.split(",") : true,
+  credentials: true,
+}));
 app.use(express.json({ limit: "10mb" }));
 app.use(cookieParser());
-app.use(morgan("dev"));
+
+if (process.env.NODE_ENV !== "production") {
+  app.use(morgan("dev"));
+}
 
 // Rate limiting
-app.use(
-  rateLimit({
-    windowMs: 15 * 60 * 1000,
-    max: 400,
-    standardHeaders: true,
-    legacyHeaders: false,
-    skipSuccessfulRequests: false,
-  })
-);
+app.use(rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 400,
+  standardHeaders: true,
+  legacyHeaders: false,
+}));
 
-// API routes
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
 app.use("/api/auth", authRoutes);
 app.use("/api/chat", chatRoutes);
 app.use("/api/documents", documentRoutes);
@@ -69,47 +69,30 @@ app.use("/api/settings", settingsRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/university", universityRoutes);
 
-// Health check
-app.get("/api/health", (req, res) => {
-  res.json({
-    ok: true,
-    message: "University AI Assistant backend is running",
-    time: new Date().toISOString(),
-  });
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true, message: "University AI Assistant backend is running", time: new Date().toISOString() });
 });
 
-// 404 handler
-app.use("/api", (req, res) => {
+// 404
+app.use("/api", (_req, res) => {
   res.status(404).json({ message: "API route not found" });
 });
 
-// Error handling
+// Error handler
 app.use(errorMiddleware);
 
-// Database connection and server startup
-if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
-  // Vercel serverless function - just export app
-  module.exports = app;
-} else {
-  // Traditional server (Render, local, etc.)
+// ---------------------------------------------------------------------------
+// Start
+// ---------------------------------------------------------------------------
+if (process.env.VERCEL !== "1") {
   connectDB()
     .then(() => {
-      const server = app.listen(PORT, () => {
-        console.log(`Backend running at http://localhost:${PORT}`);
-      });
-      server.on("error", (err) => {
-        if (err.code === "EADDRINUSE") {
-          console.error(
-            `Port ${PORT} is already in use. The backend may already be running; stop the existing process or set PORT to another available port.`
-          );
-        } else {
-          console.error("Backend server failed to start:", err.message);
-        }
-        process.exit(1);
-      });
+      app.listen(PORT, () => console.log(`Backend running at http://localhost:${PORT}`));
     })
     .catch((err) => {
       console.error("Database connection failed, exiting:", err.message);
       process.exit(1);
     });
 }
+
+module.exports = app;

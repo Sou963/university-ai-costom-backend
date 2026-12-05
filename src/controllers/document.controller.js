@@ -90,7 +90,7 @@ async function deleteDocument(req, res, next) {
     await DocumentChunk.deleteMany({ documentId: document._id.toString() });
 
     if (document.storageKey) {
-      const filePath = path.join(process.env.UPLOAD_DIR || "uploads", document.storageKey);
+      const filePath = path.join(process.env.UPLOAD_DIR || "/tmp/uploads", document.storageKey);
       await fs.unlink(filePath).catch(() => {});
     }
     res.json({ ok: true });

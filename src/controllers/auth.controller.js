@@ -72,6 +72,15 @@ async function login(req, res, next) {
 
 async function me(req, res, next) {
   try {
+    if (req.user?.isGuest) {
+      return res.json({
+        id: req.user.id,
+        name: "Guest",
+        email: req.user.email,
+        role: "student",
+        isGuest: true,
+      });
+    }
     const user = await User.findById(req.user.id);
     if (!user) return res.status(404).json({ message: "User not found." });
     res.json(publicUser(user));

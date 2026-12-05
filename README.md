@@ -1,6 +1,6 @@
 # University AI Assistant — Backend
 
-Express + MongoDB backend for the University AI Assistant, with Gemini, Groq and OpenAI providers.
+Express + MongoDB backend for the University AI Assistant, with the Groq provider.
 
 ## Quick start
 
@@ -8,7 +8,7 @@ Express + MongoDB backend for the University AI Assistant, with Gemini, Groq and
 cd backend
 npm install
 cp .env.example .env     # Windows: copy .env.example .env
-# edit .env and add GEMINI_API_KEY, GROQ_API_KEY or OPENAI_API_KEY
+# edit .env and add GROQ_API_KEY
 npm run seed
 npm run dev
 ```
@@ -52,10 +52,7 @@ and CSE guide) so RAG can be demonstrated immediately.
 | `PORT` | Express port (default `5000`) |
 | `MONGO_URI` | MongoDB connection string |
 | `JWT_SECRET` / `JWT_EXPIRES_IN` | Token signing |
-| `GEMINI_API_KEY` / `GEMINI_MODEL` | Gemini generation (default model `gemini-2.5-flash`) |
-| `GEMINI_EMBEDDING_MODEL` | Gemini embedding model (default `gemini-embedding-001`) |
 | `GROQ_API_KEY` / `GROQ_MODEL` | Groq access (model defaults to `openai/gpt-oss-120b`) |
-| `OPENAI_API_KEY` / `OPENAI_MODEL` | Optional OpenAI access |
 | `RAG_TOP_K`, `RAG_CHUNK_SIZE`, `RAG_CHUNK_OVERLAP` | Retrieval tuning |
 | `UNIVERSITY_API_BASE_URL` / `UNIVERSITY_API_TOKEN` | University Admin Panel |
 | `UPLOAD_DIR` / `MAX_UPLOAD_MB` | File uploads |
@@ -71,13 +68,12 @@ Everything except real model answers:
 - registration, login and JWT auth
 - conversations, history, rename and delete
 - PDF/DOCX/TXT upload and chunk indexing
-- RAG retrieval (Gemini embeddings when configured, local hashing fallback)
+- RAG retrieval (local hashing embeddings)
 - memory and suggestions
 - admin dashboard and manually managed university knowledge
 
-Without a Gemini, Groq or OpenAI key the assistant returns a clearly-labelled
-offline message. Add a provider key to `.env` and restart to enable model
-answers; Gemini also enables semantic text embeddings for newly indexed content.
+Without a Groq API key the assistant returns a clearly-labelled offline
+message. Add `GROQ_API_KEY` to `.env` and restart to enable real model answers.
 
 ## University Admin Panel integration
 
@@ -116,7 +112,7 @@ backend/
     middleware/         auth/RBAC, upload, errors
     models/             User, Conversation, Document, DocumentChunk, Memory, Setting
     routes/             /api/auth, /chat, /documents, /memory, /settings, /admin, /university
-    services/           ai (Gemini/Groq/OpenAI), rag, university
+    services/           ai (Groq), rag, university
     utils/              token, text extraction, seed
   uploads/              uploaded source files (gitignored)
 ```

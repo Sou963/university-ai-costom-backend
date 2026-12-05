@@ -3,7 +3,6 @@ const DocumentChunk = require("../models/DocumentChunk");
 const {
   createEmbedding,
   getEmbeddingModel,
-  getLocalEmbeddingModel,
 } = require("./ai.service");
 const { chunkText } = require("../utils/textExtract");
 
@@ -98,18 +97,8 @@ async function retrieveContext({ userId, query, topK }) {
   const chunks = await DocumentChunk.find({ documentId: { $in: allowed } }).limit(500);
   if (!chunks.length) return [];
 
-  const localModel = getLocalEmbeddingModel();
-  const embeddingModels = new Set(
-    chunks.map((chunk) => chunk.embeddingModel || localModel)
-  );
-  const queryEmbeddings = new Map();
-  for (const model of embeddingModels) {
-    if (model !== localModel && !process.env.GEMINI_API_KEY) continue;
-    queryEmbeddings.set(
-      model,
-      await createEmbedding(query, "RETRIEVAL_QUERY", model)
-    );
-  }
+  // Embeddings are local/deterministic, so a single query embedding is enough.
+  const queryEmbedding = await createEmbedding(query, "RETRIEVAL_QUERY");
 
   const documentsById = new Map(
     [...ownedDocs, ...universityDocs].map((document) => [
@@ -129,10 +118,7 @@ async function retrieveContext({ userId, query, topK }) {
           document?.isDemo ||
             LEGACY_DEMO_DOCUMENT_NAMES.includes(document?.name)
         ),
-        score: cosineSimilarity(
-          queryEmbeddings.get(chunk.embeddingModel || localModel),
-          chunk.embedding
-        ),
+        score: cosineSimilarity(queryEmbedding, chunk.embedding),
       };
     })
     .filter((item) => item.score > 0.01)

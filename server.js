@@ -68,7 +68,12 @@ app.get("/", (_req, res) => {
 });
 
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, message: "University AI Assistant backend is running", time: new Date().toISOString() });
+  res.json({
+    ok: true,
+    message: "University AI Assistant backend is running",
+    time: new Date().toISOString(),
+    db: ["disconnected", "connected", "connecting", "disconnecting"][require("mongoose").connection.readyState] || "unknown",
+  });
 });
 
 app.use("/api", (_req, res) => {
@@ -82,8 +87,20 @@ app.use(errorMiddleware);
 // ---------------------------------------------------------------------------
 const isVercel = process.env.VERCEL === "1";
 const isNetlify = process.env.NETLIFY === "true" || process.env.NETLIFY === "1";
+const isServerless = isVercel || isNetlify;
 
-if (!isVercel && !isNetlify) {
+// In serverless mode there is no long-running process, so connect MongoDB
+// at cold start. mongoose caches the connection across warm invocations,
+// making the /api routes work instead of buffering and timing out.
+if (isServerless) {
+  connectDB().catch((err) => {
+    console.error("Database connection failed:", err.message);
+  });
+}
+
+// Only start a real HTTP listener when run directly (`node server.js`,
+// local dev, Render). On Vercel/Netlify the platform invokes the export.
+if (require.main === module) {
   connectDB()
     .then(() => app.listen(PORT, () => console.log(`Backend running at http://localhost:${PORT}`)))
     .catch((err) => { console.error("Database connection failed:", err.message); process.exit(1); });

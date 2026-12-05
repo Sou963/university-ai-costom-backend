@@ -5,7 +5,7 @@
   "description": "Express backend for the University AI Assistant (MongoDB + Gemini/Groq/OpenAI + RAG).",
   "main": "server.js",
   "engines": {
-    "node": "20.x"
+    "node": "26.x"
   },
   "scripts": {
     "start": "node server.js",

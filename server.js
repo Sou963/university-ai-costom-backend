@@ -34,8 +34,16 @@ app.use(helmet({
   crossOriginEmbedderPolicy: false,
 }));
 
+const deployedClientOrigin = "https://agent-university-project.vercel.app";
+const configuredClientOrigins = (process.env.CLIENT_ORIGIN || "")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
 app.use(cors({
-  origin: process.env.CLIENT_ORIGIN ? process.env.CLIENT_ORIGIN.split(",") : true,
+  origin: configuredClientOrigins.length
+    ? [...new Set([...configuredClientOrigins, deployedClientOrigin])]
+    : true,
   credentials: true,
 }));
 app.use(express.json({ limit: "10mb" }));

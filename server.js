@@ -17,6 +17,7 @@ const settingsRoutes = require("./src/routes/settings.routes");
 const adminRoutes = require("./src/routes/admin.routes");
 const universityRoutes = require("./src/routes/university.routes");
 const errorMiddleware = require("./src/middleware/error.middleware");
+const { mcpHandler } = require("./src/mcp/server");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -46,6 +47,29 @@ app.use(cors({
     : true,
   credentials: true,
 }));
+// ---------------------------------------------------------------------------
+// MCP (Model Context Protocol) — mounted before express.json() so the
+// StreamableHTTP transport can read the raw request body stream.
+// Clients connect at http://<host>:<port>/mcp
+// ---------------------------------------------------------------------------
+app.use("/mcp", (req, res, next) => {
+  // CORS preflight for the MCP endpoint.
+  if (req.method === "OPTIONS") {
+    res.setHeader("Access-Control-Allow-Origin", req.headers.origin || "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "content-type, mcp-session-id, authorization, accept"
+    );
+    res.setHeader("Access-Control-Max-Age", "86400");
+    return res.status(204).end();
+  }
+  return mcpHandler(req, res).catch((err) => {
+    console.error("MCP handler error:", err);
+    if (!res.headersSent) res.status(500).json({ message: "MCP error", detail: String(err.message).slice(0, 200) });
+  });
+});
+
 app.use(express.json({ limit: "10mb" }));
 app.use(cookieParser());
 
@@ -94,6 +118,7 @@ app.get("/", (_req, res) => {
     ok: true,
     message: "University AI Assistant backend is running",
     health: "/api/health",
+    mcp: "/mcp",
     time: new Date().toISOString(),
   });
 });
@@ -113,6 +138,11 @@ app.get("/api/health", (_req, res) => {
         : "memory (temporary)",
     mongoUriConfigured: status.uriConfigured,
     dbError: status.error ? String(status.error).slice(0, 200) : null,
+    mcp: {
+      endpoint: "/mcp",
+      enabled: process.env.MCP_ENABLED !== "false",
+      authRequired: process.env.REQUIRE_AUTH === "true",
+    },
   });
 });
 

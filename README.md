@@ -59,6 +59,8 @@ and CSE guide) so RAG can be demonstrated immediately.
 | `RAG_TOP_K`, `RAG_CHUNK_SIZE`, `RAG_CHUNK_OVERLAP` | Retrieval tuning |
 | `UNIVERSITY_API_BASE_URL` / `UNIVERSITY_API_TOKEN` | University Admin Panel |
 | `UPLOAD_DIR` / `MAX_UPLOAD_MB` | File uploads |
+| `MCP_ENABLED` | Enable/disable the `/mcp` endpoint | `true` |
+| `REQUIRE_AUTH` | Require JWT on every MCP tool call | `false` |
 
 **Why MongoDB is not running:** this project expects a local MongoDB on
 `mongodb://127.0.0.1:27017` or an Atlas URI. Start `mongod` before the backend,
@@ -113,6 +115,7 @@ backend/
     controllers/        auth, chat, document, memory, admin, settings, university
     data/               demo university records
     middleware/         auth/RBAC, upload, errors
+    mcp/                MCP (Model Context Protocol) server
     models/             User, Conversation, Document, DocumentChunk, Memory, Setting
     routes/             /api/auth, /chat, /documents, /memory, /settings, /admin, /university
     services/           ai (Groq), rag, university
@@ -176,7 +179,90 @@ DELETE /api/admin/documents/:id
 GET    /api/admin/settings
 PUT    /api/admin/settings
 GET    /api/admin/analytics
+
+POST   /mcp                        (MCP StreamableHTTP endpoint, stateless)
 ```
+
+## MCP (Model Context Protocol)
+
+The backend exposes a Model Context Protocol server at `http://<host>:<port>/mcp`
+(stateless StreamableHTTP transport with JSON responses). AI assistants such as
+Claude Desktop, Cursor, or any MCP-compatible client can connect and use the
+University AI Assistant's capabilities as tools. Stateless means each request
+is independent, so it works on serverless deployments (Vercel/Netlify) as well
+as long-lived servers, and supports any number of concurrent clients.
+
+### Connect an MCP client
+
+Add this to your MCP client's server configuration (e.g. Claude Desktop's
+`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "university-ai": {
+      "command": "npx",
+      "args": ["mcp-remote", "http://localhost:5000/mcp"],
+      "env": {}
+    }
+  }
+}
+```
+
+Or, if your client supports StreamableHTTP directly, point it at
+`http://localhost:5000/mcp`.
+
+### Authentication
+
+By default MCP tools run in guest mode (no login required), matching the
+existing `/api` behaviour. To require a valid JWT on every tool call, set:
+
+```
+REQUIRE_AUTH=true
+```
+
+When auth is required, obtain a token from `POST /api/auth/login` and pass it
+either as the `token` argument on each tool call, or as an
+`Authorization: Bearer <token>` header. To continue an existing conversation,
+pass its id as `conversationId` to `send_message` (full multi-turn history is
+used).
+
+### Available MCP tools
+
+| Tool | Description |
+| --- | --- |
+| `send_message` | Send a message to the AI assistant; returns an AI reply with RAG sources. |
+| `list_conversations` | List the current user's conversations (most recent first). |
+| `get_conversation` | Get a specific conversation with all its messages. |
+| `create_conversation` | Create a new empty conversation. |
+| `search_documents` | Search uploaded + shared university documents via RAG. |
+| `get_university_data` | Get notices, courses, schedule, results, or registration data. |
+| `get_memories` | Get memories saved about the current student. |
+| `list_models` | List available AI models and whether they are enabled. |
+
+### MCP environment variables
+
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `MCP_ENABLED` | Set to `false` to disable the `/mcp` endpoint. | `true` |
+| `REQUIRE_AUTH` | Require a JWT on every MCP tool call when `true`. | `false` |
+
+### Example: ask the assistant via MCP
+
+Using any MCP client, call `send_message`:
+
+```json
+{
+  "name": "send_message",
+  "arguments": {
+    "content": "When is the CSE midterm exam schedule?",
+    "token": "<your-jwt-token>"
+  }
+}
+```
+
+The assistant replies using RAG over your uploaded documents and verified
+university data, citing sources where available.
 
 ## Security
 
